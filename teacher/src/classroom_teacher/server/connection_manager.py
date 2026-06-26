@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, Callable
 
 import websockets
 
@@ -19,6 +19,10 @@ class ConnectionManager:
     def __init__(self) -> None:
         self._connections: dict[str, websockets.server.WebSocketServerProtocol] = {}
         self._students: dict[str, StudentInfo] = {}
+
+        # UI回调：学生连接/断开时通知
+        self.on_student_registered: Callable[[str, StudentInfo], None] | None = None
+        self.on_student_unregistered: Callable[[str], None] | None = None
 
     @property
     def connections(self) -> dict[str, websockets.server.WebSocketServerProtocol]:
@@ -43,6 +47,12 @@ class ConnectionManager:
             )
         self._students[student_id] = student_info
         logger.info("学生 %s 已注册 (IP: %s)", student_id, student_info.ip_address)
+        # 通知UI学生注册
+        if self.on_student_registered:
+            try:
+                self.on_student_registered(student_id, student_info)
+            except Exception:
+                logger.exception("调用on_student_registered回调时出错")
 
     def unregister(self, student_id: str) -> None:
         """注销学生连接"""
@@ -51,6 +61,12 @@ class ConnectionManager:
         if student_id in self._students:
             self._students[student_id].status = StudentStatus.OFFLINE
         logger.info("学生 %s 已注销", student_id)
+        # 通知UI学生注销
+        if self.on_student_unregistered:
+            try:
+                self.on_student_unregistered(student_id)
+            except Exception:
+                logger.exception("调用on_student_unregistered回调时出错")
 
     def get_connection(
         self, student_id: str

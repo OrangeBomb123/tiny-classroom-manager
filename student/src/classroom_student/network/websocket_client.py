@@ -13,6 +13,8 @@ from ..protocol import Message, MessageType
 logger = logging.getLogger(__name__)
 
 CallbackType = Callable[[Message], Coroutine[Any, Any, None]]
+SyncCallbackType = Callable[[Message], None]
+StatusCallbackType = Callable[[bool], None]
 
 
 class WebSocketClient:
@@ -24,6 +26,8 @@ class WebSocketClient:
         self._connected = False
         self._callbacks: dict[MessageType, list[CallbackType]] = {}
         self._default_callback: CallbackType | None = None
+        self._sync_callbacks: dict[MessageType, list[SyncCallbackType]] = {}
+        self._status_callback: StatusCallbackType | None = None
         self._reconnect_attempts = 0
         self._running = False
 
@@ -41,6 +45,16 @@ class WebSocketClient:
         """设置默认回调"""
         self._default_callback = callback
 
+    def add_callback(self, message_type: MessageType, callback: SyncCallbackType) -> None:
+        """添加同步回调（用于UI信号桥接等场景，线程安全）"""
+        if message_type not in self._sync_callbacks:
+            self._sync_callbacks[message_type] = []
+        self._sync_callbacks[message_type].append(callback)
+
+    def set_status_callback(self, callback: StatusCallbackType) -> None:
+        """设置连接状态变更回调"""
+        self._status_callback = callback
+
     async def connect(self) -> bool:
         """连接教师端服务器"""
         uri = f"ws://{self._config.server_host}:{self._config.server_port}"
@@ -49,6 +63,7 @@ class WebSocketClient:
             self._connected = True
             self._reconnect_attempts = 0
             logger.info("已连接教师端: %s", uri)
+            self._notify_status(True)
 
             # 发送连接消息
             connect_msg = Message(
@@ -63,6 +78,7 @@ class WebSocketClient:
         except Exception:
             logger.exception("连接教师端失败: %s", uri)
             self._connected = False
+            self._notify_status(False)
             return False
 
     async def disconnect(self) -> None:
@@ -80,6 +96,7 @@ class WebSocketClient:
             await self._ws.close()
             self._ws = None
         self._connected = False
+        self._notify_status(False)
         logger.info("已断开与教师端的连接")
 
     async def send(self, message: Message) -> bool:
@@ -116,15 +133,26 @@ class WebSocketClient:
             except websockets.exceptions.ConnectionClosed:
                 logger.info("与服务器的连接已断开")
                 self._connected = False
+                self._notify_status(False)
             except Exception:
                 logger.exception("监听消息时发生错误")
                 self._connected = False
+                self._notify_status(False)
 
             if self._running:
                 await asyncio.sleep(self._config.reconnect_interval)
 
     async def _dispatch(self, message: Message) -> None:
         """分发消息到注册的回调"""
+        # 调用同步回调（用于UI信号桥接，在当前asyncio线程中执行）
+        sync_callbacks = self._sync_callbacks.get(message.type, [])
+        for callback in sync_callbacks:
+            try:
+                callback(message)
+            except Exception:
+                logger.exception("同步回调处理消息 %s 时出错", message.type)
+
+        # 调用异步回调
         callbacks = self._callbacks.get(message.type)
         if callbacks:
             for callback in callbacks:
@@ -139,6 +167,14 @@ class WebSocketClient:
                 logger.exception("默认回调处理消息 %s 时出错", message.type)
         else:
             logger.debug("未处理的消息类型: %s", message.type)
+
+    def _notify_status(self, connected: bool) -> None:
+        """通知连接状态变更"""
+        if self._status_callback:
+            try:
+                self._status_callback(connected)
+            except Exception:
+                logger.exception("状态回调执行出错")
 
     async def _reconnect(self) -> bool:
         """尝试重新连接"""

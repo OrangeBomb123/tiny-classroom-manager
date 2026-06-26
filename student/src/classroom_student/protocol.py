@@ -24,6 +24,7 @@ class MessageType(str, Enum):
     # 远程控制
     REMOTE_CONTROL_START = "remote_control_start"
     REMOTE_CONTROL_STOP = "remote_control_stop"
+    REMOTE_CONTROL_EVENT = "remote_control_event"
     # 屏幕锁定
     LOCK_SCREEN = "lock_screen"
     UNLOCK_SCREEN = "unlock_screen"

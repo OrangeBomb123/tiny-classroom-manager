@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
+from typing import Callable
 
 import websockets
 import websockets.server
@@ -24,6 +26,13 @@ class WebSocketServer:
         self._message_handler = MessageHandler()
         self._server: websockets.server.WebSocketServer | None = None
         self._running = False
+
+        # UI回调：当服务器事件发生时通知UI线程
+        self.on_student_connect: Callable[[str, dict], None] | None = None
+        self.on_student_disconnect: Callable[[str], None] | None = None
+        self.on_monitor_frame: Callable[[str, bytes], None] | None = None
+        self.on_file_complete: Callable[[str], None] | None = None
+
         self._setup_default_handlers()
 
     def _setup_default_handlers(self) -> None:
@@ -106,6 +115,12 @@ class WebSocketServer:
                         return
                     self._connection_manager.register(student_id, websocket)
                     logger.info("学生 %s 已连接", student_id)
+                    # 通知UI新学生连接
+                    if self.on_student_connect:
+                        try:
+                            self.on_student_connect(student_id, message.data)
+                        except Exception:
+                            logger.exception("调用on_student_connect回调时出错")
 
                 await self._message_handler.handle(student_id or "", message)
         except websockets.exceptions.ConnectionClosed:
@@ -115,6 +130,12 @@ class WebSocketServer:
         finally:
             if student_id:
                 self._connection_manager.unregister(student_id)
+                # 通知UI学生断开
+                if self.on_student_disconnect:
+                    try:
+                        self.on_student_disconnect(student_id)
+                    except Exception:
+                        logger.exception("调用on_student_disconnect回调时出错")
 
     async def _handle_connect(self, student_id: str, message: Message) -> None:
         """处理学生连接"""
@@ -133,17 +154,30 @@ class WebSocketServer:
     async def _handle_monitor_frame(self, student_id: str, message: Message) -> None:
         """处理监控帧"""
         logger.debug("收到学生 %s 的监控帧", student_id)
+        # 解码base64帧数据并通过回调通知UI
+        if self.on_monitor_frame:
+            try:
+                frame_b64 = message.data.get("frame", "")
+                if frame_b64:
+                    frame_bytes = base64.b64decode(frame_b64)
+                    self.on_monitor_frame(student_id, frame_bytes)
+            except Exception:
+                logger.exception("处理监控帧回调时出错")
 
     async def _handle_file_complete(self, student_id: str, message: Message) -> None:
         """处理文件传输完成"""
         logger.info("学生 %s 文件接收完成", student_id)
+        # 通知UI文件传输完成
+        if self.on_file_complete:
+            try:
+                self.on_file_complete(student_id)
+            except Exception:
+                logger.exception("调用on_file_complete回调时出错")
 
     # --- 公共API：发送指令给学生 ---
 
     async def start_broadcast(self, frame_data: bytes) -> int:
         """开始屏幕广播"""
-        import base64
-
         msg = Message(
             type=MessageType.BROADCAST_START,
             data={"frame": base64.b64encode(frame_data).decode()},
@@ -157,8 +191,6 @@ class WebSocketServer:
 
     async def send_broadcast_frame(self, frame_data: bytes) -> int:
         """发送广播帧"""
-        import base64
-
         msg = Message(
             type=MessageType.BROADCAST_FRAME,
             data={"frame": base64.b64encode(frame_data).decode()},
@@ -187,6 +219,11 @@ class WebSocketServer:
         msg = Message(
             type=MessageType.REMOTE_CONTROL_STOP, data={"student_id": student_id}
         )
+        return await self._connection_manager.send_to(student_id, msg)
+
+    async def send_remote_control_event(self, student_id: str, event_data: dict) -> bool:
+        """发送远程控制事件给学生端"""
+        msg = Message(type=MessageType.REMOTE_CONTROL_EVENT, data=event_data)
         return await self._connection_manager.send_to(student_id, msg)
 
     async def lock_screen(self, student_ids: list[str] | None = None) -> int:
