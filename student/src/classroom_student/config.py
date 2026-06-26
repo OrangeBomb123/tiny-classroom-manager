@@ -1,7 +1,15 @@
 """学生端配置管理"""
 from __future__ import annotations
 
+import socket
+import uuid
 from dataclasses import dataclass, field
+
+
+def _generate_student_id() -> str:
+    """基于主机名生成学生ID"""
+    hostname = socket.gethostname()
+    return f"{hostname}-{uuid.uuid4().hex[:8]}"
 
 
 @dataclass
@@ -9,7 +17,7 @@ class ClientConfig:
     """客户端配置"""
     server_host: str = "127.0.0.1"
     server_port: int = 8765
-    student_id: str = ""
+    student_id: str = field(default_factory=_generate_student_id)
     student_name: str = ""
     heartbeat_interval: float = 30.0
     reconnect_interval: float = 5.0
